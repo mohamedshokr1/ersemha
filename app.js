@@ -183,7 +183,7 @@
 
   var ROUND_SECONDS = 60;
   var ROUNDS = 5;
-  var CFG = { winP: 0.40, nearP: 0.18 };
+  var CFG = { winP: 0.30, nearP: 0.16 };
 
   var S = {
     mode: 'solo',
@@ -219,7 +219,7 @@
     for (var i = 0; i < screens.length; i++) screens[i].classList.toggle('active', screens[i].id === 'screen-' + name);
     el.btnHome.hidden = (name === 'home');
     document.querySelector('.topbar .brand').style.visibility = (name === 'home') ? 'hidden' : 'visible';
-    el.scorePill.hidden = (name === 'home');
+    el.scorePill.hidden = (name === 'home' || name === 'wait' || name === 'lobby' || (S.mode === 'room' && name === 'play'));
     if (name === 'play') resizePad();
   }
 
@@ -317,6 +317,10 @@
       if (!S.drawing) return;
       S.drawing = false;
       try { c.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (S.running && S.strokes.length) {
+        var t = predict(S.strokes);
+        if (t) { setGuess(t); checkWin(t); }
+      }
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
@@ -333,10 +337,19 @@
     var top = predict(S.strokes);
     if (!top) return;
     setGuess(top);
-    var best = top[0];
-    if (S.target >= 0 && best.i === S.target && best.p >= CFG.winP) {
-      winRound(best.p);
-    }
+    checkWin(top);
+  }
+
+  function checkWin(top) {
+    if (S.target < 0 || !top || !top.length) return;
+    var best = top[0], second = top[1] || { p: 0 };
+    if (best.i === S.target) S.hitTicks = (S.hitTicks || 0) + 1;
+    else S.hitTicks = 0;
+    if (best.i !== S.target) return;
+    var win = best.p >= CFG.winP ||
+      (best.p >= CFG.winP * 0.45 && S.hitTicks >= 2) ||
+      (best.p >= CFG.winP * 0.6 && best.p >= 1.6 * second.p);
+    if (win) winRound(best.p);
   }
 
   function setGuess(top) {
@@ -378,9 +391,11 @@
     S.targetWord = AR[S.target];
     S.strokes = [];
     S.running = true;
+    S.hitTicks = 0;
     S.timeLeft = ROUND_SECONDS;
     S.startAt = performance.now();
     el.targetWord.textContent = S.targetWord;
+    document.querySelector('.word-lbl').textContent = 'الجولة ' + S.round + '/' + ROUNDS + ' • ارسم';
     el.timerVal.textContent = String(ROUND_SECONDS);
     el.timerBox.classList.remove('low');
     el.timerFill.style.width = '100%';
@@ -435,6 +450,9 @@
     S.score += pts;
     S.wins++;
     el.scoreVal.textContent = String(S.score);
+    el.scorePill.classList.add('bump');
+    setTimeout(function () { el.scorePill.classList.remove('bump'); }, 450);
+    toast('+' + pts + ' نقطة');
     var last = S.round >= ROUNDS;
     openSheet(
       '<h3>صح! 🎉</h3>' +
@@ -501,6 +519,7 @@
 
   function goHome() {
     S.running = false;
+    document.querySelector('.word-lbl').textContent = 'ارسم';
     leaveRoom(true);
     closeSheet();
     show('home');
@@ -536,7 +555,7 @@
     S.room = {
       code: code, topic: roomTopic(code), role: role,
       pid: Math.random().toString(36).slice(2, 10),
-      round: 0, theirWin: null, myWin: null, started: false, es: null
+      round: 0, theirWin: null, myWin: null, started: false, es: null, wins: { me: 0, them: 0 }
     };
     var r = S.room;
     var es = new EventSource(ROOM_HOST + '/' + r.topic + '/sse');
@@ -579,6 +598,7 @@
       r.theirWin = { n: m.n, ms: m.ms };
       if (r.myWin && r.myWin.n === m.n) resolveRoomRound();
       else if (!r.myWin && S.round === m.n) {
+        r.wins.them++;
         S.running = false;
         openSheet('<h3>صاحبك كسب الجولة</h3><p>كان أسرع منك بـ ' + Math.round(m.ms / 100) / 10 + ' ثانية</p>' +
           '<div class="actions"><button class="btn primary big" id="ovRoomNext">الجولة اللي بعدها</button>' +
@@ -616,6 +636,7 @@
     S.mode = 'room';
     S.strokes = [];
     S.running = true;
+    S.hitTicks = 0;
     S.timeLeft = ROUND_SECONDS;
     S.startAt = performance.now();
     el.targetWord.textContent = S.targetWord;
@@ -625,7 +646,9 @@
     el.guessText.textContent = 'ارسم أي حاجة…';
     el.guessPct.textContent = '';
     el.roomStatus.hidden = false;
-    el.roomStatus.textContent = 'الجولة ' + S.round + ' • نفس الكلمة ليكم الاتنين';
+    var rw = S.room && S.room.wins ? S.room.wins : { me: 0, them: 0 };
+    el.roomStatus.textContent = 'الجولة ' + S.round + ' • انت ' + rw.me + ' - ' + rw.them + ' صاحبك';
+    el.scorePill.hidden = true;
     show('play');
     redraw();
     if (!guessTimer) guessTimer = setInterval(guessTick, 200);
@@ -659,6 +682,7 @@
     var r = S.room;
     if (!r || !r.myWin || !r.theirWin) return;
     var meWon = r.myWin.ms <= r.theirWin.ms;
+    if (meWon) r.wins.me++; else r.wins.them++;
     roomResult(meWon);
   }
 
@@ -718,6 +742,17 @@
       S.strokes = [];
       redraw();
       setGuess(null);
+    });
+    $('btnDone').addEventListener('click', function () {
+      if (!S.running) return;
+      if (!S.strokes.length) { toast('ارسم الأول'); return; }
+      var top = predict(S.strokes);
+      if (!top) return;
+      var t1 = top[0], t2 = top[1] || { i: -1, p: 0 };
+      if (t1.i === S.target && t1.p >= 0.10) { winRound(t1.p); return; }
+      if (t2.i === S.target && t2.p >= 0.26 && (t1.p - t2.p) <= 0.14) { winRound(t2.p); return; }
+      if (top.some(function (g) { return g.i === S.target; })) { toast('قربت… كمّل شوية'); return; }
+      toast('لسه مش شايفها، كمّل');
     });
     $('btnSkip').addEventListener('click', function () {
       if (!S.running) return;
